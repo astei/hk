@@ -19,7 +19,7 @@ use std::{ffi::OsStr, path::PathBuf};
 
 #[cfg(windows)]
 use super::ShellType;
-use super::types::{Pattern, Step};
+use super::types::Step;
 
 #[cfg(windows)]
 const CMD_COMMAND_LINE_LIMIT: usize = 8191;
@@ -93,19 +93,7 @@ impl Step {
         if let Some(wi) = original_job.workspace_indicator() {
             temp = temp.with_workspace_indicator(wi.clone());
         }
-        let mut tctx = temp.tctx(base_tctx);
-        match self.glob.as_ref() {
-            Some(Pattern::Globs(globs)) => {
-                tctx.with_globs(globs);
-            }
-            Some(Pattern::Regex { pattern, .. }) => {
-                tctx.insert("globs", pattern);
-            }
-            None => {
-                tctx.with_globs(&[] as &[&str]);
-            }
-        }
-        tctx
+        temp.tctx(base_tctx)
     }
 
     #[cfg(unix)]
@@ -136,18 +124,7 @@ impl Step {
 
     #[cfg(unix)]
     fn launcher_argv_size(&self) -> usize {
-        let shell_args: Vec<_> = self
-            .shell
-            .as_ref()
-            .map(|shell| shell.to_string())
-            .map(|shell| shell.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_else(|| {
-                ["sh", "-o", "errexit", "-c"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            });
-        shell_args
+        self.launcher_args()
             .iter()
             .map(|arg| arg.len() + 1 + POINTER_SIZE_CONSERVATIVE)
             // argv itself has a terminating null pointer.
@@ -157,22 +134,8 @@ impl Step {
 
     #[cfg(windows)]
     fn launcher_command_line_size(&self) -> usize {
-        let shell_args: Vec<_> = self
-            .shell
-            .as_ref()
-            .map(|shell| shell.to_string())
-            .map(|shell| shell.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_else(|| match self.shell_type() {
-                ShellType::Cmd => vec!["cmd.exe".to_string(), "/c".to_string()],
-                _ => vec![
-                    "sh".to_string(),
-                    "-o".to_string(),
-                    "errexit".to_string(),
-                    "-c".to_string(),
-                ],
-            });
         // A separating space before the rendered script is included as well.
-        shell_args
+        self.launcher_args()
             .iter()
             .map(|arg| arg.encode_utf16().count() + 1)
             .sum()
@@ -337,7 +300,7 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step::RunType;
+    use crate::step::{Pattern, RunType};
     use crate::step_job::StepJob;
 
     #[test]

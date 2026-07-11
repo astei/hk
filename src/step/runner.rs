@@ -18,7 +18,6 @@ use crate::{Result, tera};
 use clx::progress::ProgressStatus;
 use ensembler::CmdLineRunner;
 use eyre::WrapErr;
-use itertools::Itertools;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -111,20 +110,7 @@ impl Step {
             self.mark_skipped(ctx, &SkipReason::NoFilesToProcess)?;
             return Ok(());
         }
-        let mut tctx = job.tctx(&ctx.hook_ctx.tctx);
-        // Set {{globs}} template variable based on pattern type
-        match self.glob.as_ref() {
-            Some(Pattern::Globs(g)) => {
-                tctx.with_globs(g.as_slice());
-            }
-            Some(Pattern::Regex { pattern, .. }) => {
-                // For regex patterns, provide the pattern string so templates can use it
-                tctx.insert("globs", pattern);
-            }
-            None => {
-                tctx.with_globs(&[] as &[&str]);
-            }
-        }
+        let tctx = job.tctx(&ctx.hook_ctx.tctx);
         let file_msg = |files: &[PathBuf]| {
             format!(
                 "{} file{}",
@@ -196,30 +182,19 @@ impl Step {
         // `raw_arg` — otherwise Rust re-escapes the already-quoted payload and
         // cmd.exe delivers tools arguments with literal `"` characters embedded.
         let use_raw_cmd = cfg!(windows) && matches!(self.shell_type(), ShellType::Cmd);
-        let mut cmd = if let Some(shell) = &self.shell {
-            let shell = shell.to_string();
-            let shell = shell.split_whitespace().collect_vec();
-            let mut cmd = if use_raw_cmd {
-                CmdLineRunner::new_direct(shell[0])
-            } else {
-                CmdLineRunner::new(shell[0])
-            };
-            for arg in shell[1..].iter() {
-                cmd = cmd.arg(arg);
-            }
-            if use_raw_cmd {
-                cmd.raw_arg(&run)
-            } else {
-                cmd.arg(&run)
-            }
-        } else if use_raw_cmd {
-            CmdLineRunner::new_direct("cmd.exe").arg("/c").raw_arg(&run)
+        let shell_args = self.launcher_args();
+        let mut cmd = if use_raw_cmd {
+            CmdLineRunner::new_direct(&shell_args[0])
         } else {
-            CmdLineRunner::new("sh")
-                .arg("-o")
-                .arg("errexit")
-                .arg("-c")
-                .arg(&run)
+            CmdLineRunner::new(&shell_args[0])
+        };
+        for arg in &shell_args[1..] {
+            cmd = cmd.arg(arg);
+        }
+        cmd = if use_raw_cmd {
+            cmd.raw_arg(&run)
+        } else {
+            cmd.arg(&run)
         };
         cmd = cmd
             .with_pr(job.progress.as_ref().unwrap().clone())
@@ -437,6 +412,29 @@ impl Step {
         }
     }
 
+    /// Return the executable and static arguments used to launch this step's script.
+    ///
+    /// This is shared by execution and batching so their process models cannot drift.
+    pub(crate) fn launcher_args(&self) -> Vec<String> {
+        if let Some(shell) = &self.shell {
+            return shell
+                .to_string()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+        }
+
+        match self.shell_type() {
+            ShellType::Cmd => vec!["cmd.exe".to_string(), "/c".to_string()],
+            _ => vec![
+                "sh".to_string(),
+                "-o".to_string(),
+                "errexit".to_string(),
+                "-c".to_string(),
+            ],
+        }
+    }
+
     /// Mark this step as skipped with the given reason.
     ///
     /// Updates the progress display and marks dependencies as satisfied.
@@ -461,6 +459,17 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_launcher_matches_platform_shell() {
+        let step = Step::default();
+
+        #[cfg(windows)]
+        assert_eq!(step.launcher_args(), ["cmd.exe", "/c"]);
+
+        #[cfg(not(windows))]
+        assert_eq!(step.launcher_args(), ["sh", "-o", "errexit", "-c"]);
+    }
 
     #[test]
     fn truncate_progress_message_passes_short_input() {

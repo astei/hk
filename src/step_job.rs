@@ -3,7 +3,13 @@ use clx::progress::{ProgressJob, ProgressJobBuilder, ProgressJobDoneBehavior, Pr
 use itertools::Itertools;
 use tokio::sync::OwnedSemaphorePermit;
 
-use crate::{env, step::Step, step_context::StepContext, step_locks::StepLocks, tera};
+use crate::{
+    env,
+    step::{Pattern, Step},
+    step_context::StepContext,
+    step_locks::StepLocks,
+    tera,
+};
 use std::{path::PathBuf, sync::Arc};
 
 /// Represents a single work item for the scheduler
@@ -87,6 +93,17 @@ impl StepJob {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(std::path::Path::new("."));
             tctx.with_workspace_files(self.step.shell_type(), workspace_dir, &self.files);
+        }
+        match self.step.glob.as_ref() {
+            Some(Pattern::Globs(globs)) => {
+                tctx.with_globs(globs);
+            }
+            Some(Pattern::Regex { pattern, .. }) => {
+                tctx.insert("globs", pattern);
+            }
+            None => {
+                tctx.with_globs(&[] as &[&str]);
+            }
         }
         tctx
     }
