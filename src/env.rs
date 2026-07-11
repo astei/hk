@@ -1,3 +1,5 @@
+use cfg_if::cfg_if;
+
 pub use std::env::*;
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -120,23 +122,44 @@ pub fn use_pklr_backend() -> bool {
 
 /// System's ARG_MAX value, memoized for performance
 pub static ARG_MAX: LazyLock<usize> = LazyLock::new(|| {
-    #[cfg(unix)]
-    {
-        // Try to get the system's ARG_MAX using sysconf
-        // sysconf returns -1 on error or if the value is indeterminate
-        unsafe {
-            let value = libc::sysconf(libc::_SC_ARG_MAX);
-            // Must check for -1 before casting to usize, as -1 would become a very large number
-            if value != -1 && value > 0 {
-                return value as usize;
+    cfg_if! {
+        if #[cfg(unix)] {
+            // Try to get the system's ARG_MAX using sysconf
+            // sysconf returns -1 on error or if the value is indeterminate
+            unsafe {
+                let value = libc::sysconf(libc::_SC_ARG_MAX);
+                // The smallest possible size POSIX permits for ARG_MAX is 4KiB
+                value.max(2 << 11) as usize
             }
+        } else if #[cfg(windows)] {
+            // CreateProcessW permits 32,767 UTF-16 code units including the
+            // terminating NUL, leaving 32,766 usable code units.
+            (2 << 14) - 2
+        } else {
+            // Fallback: Use a conservative 8KB limit that works on most systems
+            // This is much smaller than typical ARG_MAX values (often 256KB-2MB)
+            // but safe for portability
+            2 << 12
         }
     }
+});
 
-    // Fallback: Use a conservative 128KB limit that works on most systems
-    // This is much smaller than typical ARG_MAX values (often 256KB-2MB)
-    // but safe for portability
-    128 * 1024
+/// System's PAGE_SIZE value, memoized for performance
+pub static PAGE_SIZE: LazyLock<usize> = LazyLock::new(|| {
+    cfg_if! {
+        if #[cfg(unix)] {
+            // Try to get the system's ARG_MAX using sysconf
+            // sysconf returns -1 on error or if the value is indeterminate
+            unsafe {
+                let value = libc::sysconf(libc::_SC_PAGESIZE);
+                // The system page size varies, but in general, 4KiB is a common default
+                value.max(2 << 11) as usize
+            }
+        } else {
+            // Fallback: Use 4KiB as it is a very common page size
+            2 << 11
+        }
+    }
 });
 
 fn var_path(name: &str) -> Option<PathBuf> {

@@ -971,6 +971,7 @@ name = "hk"
 version = "1.50.0"
 dependencies = [
  "arc-swap",
+ "cfg-if",
  "chrono",
  "clap",
  "clap-sort",
