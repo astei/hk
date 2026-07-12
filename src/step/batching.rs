@@ -47,7 +47,10 @@ impl Step {
     fn auto_batch_safe_limit(&self) -> usize {
         cfg_if! {
             if #[cfg(unix)] {
-                (*env::ARG_MAX).min(UNIX_ARG_UPPER_BOUND)
+                // Commands run through a shell may exec a second process with the same
+                // environment. Keep half of ARG_MAX available for that boundary and for
+                // implementation-specific exec accounting.
+                ((*env::ARG_MAX) / 2).min(UNIX_ARG_UPPER_BOUND)
             } else if #[cfg(windows)] {
                 // cmd.exe supports a maximum of 8KiB, whereas for a Windows process, the
                 // command line limit for CreateProcessW is 32KiB including its NUL.
