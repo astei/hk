@@ -19,11 +19,26 @@ use super::{ShellType, types::Step};
 const CMD_COMMAND_LINE_LIMIT: usize = 8191;
 const CMD_COMMAND_LINE_SAFE_LIMIT: usize = CMD_COMMAND_LINE_LIMIT / 2;
 
+// Linux applies MAX_ARG_STRLEN to *each individual argument*, independently
+// of ARG_MAX. A shell receives the rendered command as one `-c` argument, so
+// it must never exceed this limit. Leave one byte for the terminating NUL.
+#[cfg(target_os = "linux")]
+const LINUX_MAX_ARG_STRLEN_SAFE_LIMIT: usize = 128 * 1024 - 1;
+
 impl Step {
-    fn auto_batch_safe_limit(&self) -> usize {
+    fn auto_batch_safe_limit(&self, uses_shell: bool) -> usize {
         match self.shell_type() {
             ShellType::Cmd => CMD_COMMAND_LINE_SAFE_LIMIT,
-            _ => *env::ARG_MAX / 2,
+            _ => {
+                let arg_max_limit = *env::ARG_MAX / 2;
+                #[cfg(target_os = "linux")]
+                if uses_shell {
+                    return arg_max_limit.min(LINUX_MAX_ARG_STRLEN_SAFE_LIMIT);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = uses_shell;
+                arg_max_limit
+            }
         }
     }
 
@@ -99,7 +114,6 @@ impl Step {
             return jobs;
         }
 
-        let safe_limit = self.auto_batch_safe_limit();
         let mut batched_jobs = Vec::with_capacity(jobs.len());
 
         for job in jobs {
@@ -107,6 +121,20 @@ impl Step {
                 batched_jobs.push(job);
                 continue;
             }
+
+            let run_cmd = if job.check_first {
+                self.check_first_cmd().map(|cmd| cmd.script())
+            } else {
+                self.run_cmd(job.run_type)
+            };
+            let run = run_cmd.map(|cmd| cmd.to_string()).unwrap_or_default();
+            let run = if let Some(prefix) = &self.prefix {
+                format!("{prefix} {run}")
+            } else {
+                run
+            };
+            let uses_shell = self.shell.is_some() || super::shell::command_requires_shell(&run);
+            let safe_limit = self.auto_batch_safe_limit(uses_shell);
 
             // Try render-based sizing first; fall back to byte estimation on render failure.
             let full_size = self
@@ -176,7 +204,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(step.auto_batch_safe_limit(), CMD_COMMAND_LINE_SAFE_LIMIT);
+        assert_eq!(
+            step.auto_batch_safe_limit(true),
+            CMD_COMMAND_LINE_SAFE_LIMIT
+        );
     }
 
     #[test]
@@ -186,7 +217,25 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(step.auto_batch_safe_limit(), *env::ARG_MAX / 2);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            step.auto_batch_safe_limit(true),
+            (*env::ARG_MAX / 2).min(LINUX_MAX_ARG_STRLEN_SAFE_LIMIT)
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(step.auto_batch_safe_limit(true), *env::ARG_MAX / 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_commands_are_not_limited_by_linux_max_arg_strlen() {
+        let step = Step::default();
+
+        assert_eq!(step.auto_batch_safe_limit(false), *env::ARG_MAX / 2);
+        assert_eq!(
+            step.auto_batch_safe_limit(true),
+            (*env::ARG_MAX / 2).min(LINUX_MAX_ARG_STRLEN_SAFE_LIMIT)
+        );
     }
 
     #[test]

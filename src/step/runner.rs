@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use super::expr_env::EXPR_ENV;
-use super::shell::ShellType;
+use super::shell::{ShellType, command_requires_shell};
 use super::types::{CheckFirstCmd, Pattern, RunType, Script, Step};
 use crate::error::Error;
 
@@ -155,6 +155,11 @@ impl Step {
         if let Some(prefix) = &self.prefix {
             run = format!("{prefix} {run}");
         }
+        // An explicit shell is part of the step's contract. Otherwise, avoid
+        // `sh -c` for ordinary commands: every filename then occupies its own
+        // argv entry instead of becoming part of one MAX_ARG_STRLEN-limited
+        // command-string argument on Linux.
+        let use_shell = self.shell.is_some() || command_requires_shell(&run);
         // Render twice: once with the full file list for execution, and
         // once with the display context — which truncates `files` /
         // `workspace_files` to `first_file …` when there are multiple
@@ -214,6 +219,13 @@ impl Step {
             }
         } else if use_raw_cmd {
             CmdLineRunner::new_direct("cmd.exe").arg("/c").raw_arg(&run)
+        } else if !use_shell {
+            let args = shell_words::split(&run)
+                .expect("commands that do not require a shell must parse as shell words");
+            let (program, args) = args
+                .split_first()
+                .expect("non-empty command must contain a program");
+            CmdLineRunner::new(program).args(args)
         } else {
             CmdLineRunner::new("sh")
                 .arg("-o")
