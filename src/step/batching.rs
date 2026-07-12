@@ -237,7 +237,15 @@ impl Step {
             return jobs;
         }
 
-        let safe_limit = self.auto_batch_safe_limit();
+        self.auto_batch_jobs_with_limit(jobs, base_tctx, self.auto_batch_safe_limit())
+    }
+
+    fn auto_batch_jobs_with_limit(
+        &self,
+        jobs: Vec<StepJob>,
+        base_tctx: &tera::Context,
+        safe_limit: usize,
+    ) -> Vec<StepJob> {
         let mut batched_jobs = Vec::with_capacity(jobs.len());
 
         for job in jobs {
@@ -262,27 +270,32 @@ impl Step {
                 safe_limit
             );
 
-            // Binary search the largest batch size whose rendered command fits.
-            let mut low = 1;
-            let mut high = job.files.len();
-            while low < high {
-                let mid = (low + high).div_ceil(2);
-                let test_size = self.auto_batch_size(&job, &job.files[..mid], base_tctx);
-                if test_size <= safe_limit {
-                    low = mid;
-                } else {
-                    high = mid - 1;
+            let mut start = 0;
+            while start < job.files.len() {
+                // Find the largest fitting chunk at this position. The old code searched only
+                // the first chunk then reused its file count, which could overflow when later
+                // paths were longer than the initial paths.
+                let mut low = 1;
+                let mut high = job.files.len() - start;
+                while low < high {
+                    let mid = (low + high).div_ceil(2);
+                    let test_size =
+                        self.auto_batch_size(&job, &job.files[start..start + mid], base_tctx);
+                    if test_size <= safe_limit {
+                        low = mid;
+                    } else {
+                        high = mid - 1;
+                    }
                 }
-            }
-            let batch_size = low.max(1);
 
-            debug!(
-                "{}: using batch size of {} files per batch",
-                self.name, batch_size
-            );
+                let end = start + low.max(1);
+                debug!("{}: using batch size of {} files", self.name, end - start);
 
-            for chunk in job.files.chunks(batch_size) {
-                let mut new_job = StepJob::new(Arc::clone(&job.step), chunk.to_vec(), job.run_type);
+                let mut new_job = StepJob::new(
+                    Arc::clone(&job.step),
+                    job.files[start..end].to_vec(),
+                    job.run_type,
+                );
                 // Preserve job-level state that isn't reconstructed by StepJob::new.
                 new_job.check_first = job.check_first;
                 new_job.skip_reason = job.skip_reason.clone();
@@ -290,6 +303,7 @@ impl Step {
                     new_job = new_job.with_workspace_indicator(wi.clone());
                 }
                 batched_jobs.push(new_job);
+                start = end;
             }
         }
 
@@ -364,6 +378,38 @@ mod tests {
         assert_eq!(
             step.rendered_env_size(&tctx),
             "INPUTS".len() + rendered.len() + 2 + POINTER_SIZE_CONSERVATIVE
+        );
+    }
+
+    #[test]
+    fn auto_batch_sizes_each_chunk_for_its_own_paths() {
+        let step = Step {
+            name: "test".to_string(),
+            check: Some("echo {{files}}".parse().unwrap()),
+            ..Default::default()
+        };
+        let long_path = "x".repeat(20_000);
+        let files = vec![
+            PathBuf::from("a"),
+            PathBuf::from("b"),
+            PathBuf::from(format!("a{long_path}")),
+            PathBuf::from(format!("b{long_path}")),
+        ];
+        let job = StepJob::new(Arc::new(step.clone()), files.clone(), RunType::Check);
+        let tctx = tera::Context::default();
+        let safe_limit = step
+            .auto_batch_size(&job, &files[2..3], &tctx)
+            .max(step.auto_batch_size(&job, &files[3..4], &tctx));
+
+        let jobs = step.auto_batch_jobs_with_limit(vec![job], &tctx, safe_limit);
+
+        assert_eq!(
+            jobs.iter().map(|job| job.files.len()).collect::<Vec<_>>(),
+            [2, 1, 1]
+        );
+        assert!(
+            jobs.iter()
+                .all(|job| { step.auto_batch_size(job, &job.files, &tctx) <= safe_limit })
         );
     }
 
